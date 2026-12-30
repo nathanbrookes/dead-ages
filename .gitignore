@@ -1,0 +1,6 @@
+.DS_Store
+.omc/
+.claude/
+# local backup copies
+index.backup.html
+index.prefont*.html

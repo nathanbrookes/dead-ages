@@ -1,0 +1,84 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>part preview</title>
+<style>
+body{margin:0;background:#e9e3d3;font:12px monospace;color:#1d1b18}
+#grid{display:flex;flex-wrap:wrap;gap:14px;padding:10px;align-items:flex-end}
+.it{display:flex;flex-direction:column;align-items:center;gap:4px}
+canvas{image-rendering:pixelated;image-rendering:crisp-edges}
+pre{color:#a00;white-space:pre-wrap;margin:4px 10px}
+</style>
+<div id="err"></div>
+<div id="grid"></div>
+<iframe id="g" src="../index.html" style="position:absolute;left:-4000px;top:0;width:640px;height:360px"></iframe>
+<script>
+// Usage: preview.html?f=house_farm.js&z=3
+// Loads the game in a hidden iframe, evaluates the part file in the game's global scope
+// (so isoSprite, PATC, mkPat, BAYER, L, shadeBlob are all available), then renders every
+// recipe in PART_RECIPES and every wall/gate in PART_WALLS in the game's ink/paper palette.
+const q=new URLSearchParams(location.search),f=q.get('f'),Z=+(q.get('z')||3);
+const grid=document.getElementById('grid');
+function show(name,src,zf=1){
+  const t=document.createElement('canvas');t.width=src.width+8;t.height=src.height+8;
+  const x=t.getContext('2d');x.fillStyle='#000';x.fillRect(0,0,t.width,t.height);x.drawImage(src,4,4);
+  const d=x.getImageData(0,0,t.width,t.height);
+  for(let i=0;i<d.data.length;i+=4){const ink=d.data[i]>127;d.data[i]=ink?29:233;d.data[i+1]=ink?27:227;d.data[i+2]=ink?24:211;d.data[i+3]=255}
+  x.putImageData(d,0,0);t.style.width=t.width*Z*zf+'px';t.style.height=t.height*Z*zf+'px';
+  const div=document.createElement('div');div.className='it';const lab=document.createElement('div');lab.textContent=name;div.append(t,lab);grid.append(div);
+}
+function err(m){document.getElementById('err').insertAdjacentHTML('beforeend','<pre>'+String(m).replace(/</g,'&lt;')+'</pre>')}
+document.getElementById('g').onload=async()=>{
+  const w=document.getElementById('g').contentWindow;let code;
+  try{code=await (await fetch(f+'?t='+Date.now())).text()}catch(e){err('fetch failed: '+e);return}
+  try{w.eval(code)}catch(e){err('EVAL ERROR: '+e.stack);document.title='error';return}
+  const R=w.PART_RECIPES||{};
+  for(const k in R){try{const r=R[k];const s=w.isoSprite(r.w,r.h,r.maxZ,r.draw,1);show(k+' k1 ('+s.w+'x'+s.h+')',s.c);
+    // the in-game view draws buildings at 2x resolution; show that too, halved by CSS so both are the same size on screen
+    const s2=w.isoSprite(r.w,r.h,r.maxZ,r.draw,2);show(k+' k2 (in-game)',s2.c,0.5)}catch(e){err(k+': '+e.stack)}}
+  // houses: also show 6 copies packed side by side, the way players actually build them
+  for(const k in R){if(!/^house_/.test(k))continue;try{const r=R[k],sp=w.isoSprite(r.w,r.h,r.maxZ,r.draw,1);const c=document.createElement('canvas');c.width=sp.w*3+20;c.height=sp.h+60;const x=c.getContext('2d');
+    const put=(tu,tv)=>x.drawImage(sp.c,Math.round(c.width/2+(tu-tv)*12-sp.ox),Math.round(r.maxZ+6+(tu+tv)*6-sp.oy+r.maxZ*0));
+    for(const[tu,tv]of[[0,0],[2,0],[4,0],[0,2],[2,2],[4,2]].sort((a,b)=>(a[0]+a[1])-(b[0]+b[1])))put(tu-2,tv-1);show(k+' x6 adjacent',c)}catch(e){err(k+' adjacent: '+e.stack)}}
+  // trees & resources: PART_TREES.make(k) -> {wood:[...], woodLow:[...], food, foodLow, stone, stoneLow, gold, goldLow}
+  if(w.PART_TREES){for(const k of[1,2]){let T;try{T=w.PART_TREES.make(k)}catch(e){err('PART_TREES.make('+k+'): '+e.stack);continue}
+    const person=w.eval('UFR.villager[0]'),zom=w.eval('ZFR.walker[0]');
+    for(const key in T)(T[key]||[]).forEach((sp,i)=>{try{
+      // each sprite shown next to a villager and a zombie (scaled to the same k) for size comparison
+      const c=document.createElement('canvas');c.width=sp.c.width+person.w*k*2+16;c.height=Math.max(sp.c.height,person.h*k)+4;const x=c.getContext('2d');x.imageSmoothingEnabled=false;
+      x.drawImage(sp.c,2,c.height-2-sp.c.height);x.drawImage(person.c,sp.c.width+6,c.height-2-person.h*k,person.w*k,person.h*k);x.drawImage(zom.c,sp.c.width+8+person.w*k,c.height-2-zom.h*k,zom.w*k,zom.h*k);
+      show(key+'['+i+'] k'+k+' ('+sp.c.width+'x'+sp.c.height+' anchor '+sp.ax+','+sp.ay+')',c)}catch(e){err(key+i+': '+e.stack)}});
+    // a small forest: wood sprites on a jittered iso grid, drawn back to front at their anchors
+    try{const W=(T.wood||[]);const c=document.createElement('canvas');c.width=260*k;c.height=170*k;const x=c.getContext('2d');x.imageSmoothingEnabled=false;
+      const pts=[];for(let tv=0;tv<6;tv++)for(let tu=0;tu<6;tu++)if((tu*7+tv*3)%5!==0)pts.push([tu,tv]);pts.sort((a,b)=>(a[0]+a[1])-(b[0]+b[1]));
+      pts.forEach(([tu,tv],i)=>{const sp=W[(tu*3+tv*5)%W.length];const X=(130+(tu-tv)*12)*k,Y=(60+(tu+tv)*6+6)*k;x.drawImage(sp.c,Math.round(X-sp.ax),Math.round(Y-sp.ay));
+        if(i===10)x.drawImage(person.c,X-person.w*k/2+14*k,Y-person.h*k+6*k,person.w*k,person.h*k)});
+      show('forest k'+k,c)}catch(e){err('forest: '+e.stack)}}}
+  // HD people/zombies: PART_UNITS = { key: [frameRowsA, frameRowsB], ... } drawn at 2x detail
+  if(w.PART_UNITS){const U=w.PART_UNITS,b=w.eval("sprOf('house',0,2)");
+    for(const key in U){try{const fr=U[key].map(r=>w.spr(r));
+      const c=document.createElement('canvas');c.width=fr.reduce((a,f)=>a+f.w+6,0)+60;c.height=Math.max(...fr.map(f=>f.h))+8;const x=c.getContext('2d');let px=2;
+      for(const f of fr){x.drawImage(f.c,px,c.height-2-f.h);px+=f.w+6}
+      // the old k1 sprite, scaled to the same size, for comparison
+      const old=(w.eval('UFR')[key]||w.eval('ZFR')[key]);if(old){x.imageSmoothingEnabled=false;x.drawImage(old[0].c,px+10,c.height-2-old[0].h*2,old[0].w*2,old[0].h*2)}
+      show(key+' (HD frames | old)',c,0.5)}catch(e){err('unit '+key+': '+e.stack)}}
+    // a little scene: the HD figures next to a house, at in-game scale
+    try{const c=document.createElement('canvas');c.width=360;c.height=150;const x=c.getContext('2d');x.drawImage(b.c,10,150-b.h);let px=140;
+      for(const key in U){const f=w.spr(U[key][0]);x.drawImage(f.c,px,146-f.h);px+=f.w+4;if(px>340)break}show('scene (in-game scale)',c,0.5)}catch(e){err('scene: '+e.stack)}}
+  const PW=w.PART_WALLS;
+  if(PW){
+    for(let era=0;era<4;era++){
+      for(const m of[0,10,5,15]){try{show('wall e'+era+' mask'+m,w.isoSprite(1,1,PW.maxZ[era],S=>PW.wall(S,era,m),1).c)}catch(e){err('wall e'+era+' m'+m+': '+e.stack)}}
+      for(const av of[false,true]){try{show('gate e'+era+(av?' along-v':' along-u'),w.isoSprite(1,1,PW.maxZ[era]+8,S=>PW.gate(S,era,av),1).c)}catch(e){err('gate e'+era+': '+e.stack)}}
+      // a wall line running along u with a gate in the middle, and a corner
+      try{
+        const c=document.createElement('canvas');c.width=170;c.height=120;const x=c.getContext('2d');
+        const put=(s,tu,tv)=>x.drawImage(s.c,Math.round(40+(tu-tv)*12-s.ox),Math.round(20+(tu+tv)*6-s.oy+PW.maxZ[era]+8));
+        for(let i=0;i<5;i++){const m=(i>0?8:0)|(i<4?2:0)|(i===4?4:0);put(i===2?w.isoSprite(1,1,PW.maxZ[era]+8,S=>PW.gate(S,era,false),1):w.isoSprite(1,1,PW.maxZ[era],S=>PW.wall(S,era,m),1),i,0)}
+        for(let j=1;j<4;j++){const m=1|(j<3?4:0);put(w.isoSprite(1,1,PW.maxZ[era],S=>PW.wall(S,era,m),1),4,j)}
+        show('composed line e'+era,c);
+      }catch(e){err('line e'+era+': '+e.stack)}
+    }
+  }
+  document.title='ready';
+};
+</script>

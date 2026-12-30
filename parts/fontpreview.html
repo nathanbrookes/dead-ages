@@ -1,0 +1,152 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>font preview</title>
+<style>
+body{margin:0;background:#cfc8b8;font:13px monospace;color:#1d1b18}
+#out{display:flex;flex-direction:column;gap:6px;padding:8px;align-items:flex-start}
+.lab{font-weight:bold;margin-top:6px}
+canvas{image-rendering:pixelated;image-rendering:crisp-edges;display:block}
+pre{color:#a00;white-space:pre-wrap;margin:4px 8px}
+</style>
+<div id="err"></div>
+<div id="out"></div>
+<script>
+// Usage: fontpreview.html?f=classic,font_heavy.js&s=hud,era
+//   f: comma list of fonts: 'classic' (built into the game) or font files in parts/ that call addFont({...})
+//   s: comma list of scenes (default: all). Scenes: hud train-info train-buttons build-info build-buttons
+//      info top-left top-right era help title over specimen specimen-zoom
+// The game is loaded (with a fixed random seed) in a hidden iframe; every scene is drawn by the game's own
+// drawing code with the chosen font and shown at true buffer resolution (crops are zoomed 2x or 3x).
+const q=new URLSearchParams(location.search);
+const FONTFILES=(q.get('f')||'classic').split(',').filter(Boolean);
+const ALL=['hud','train-info','train-buttons','build-info','build-buttons','info','top-left','top-right','era','help','title','over','specimen','specimen-zoom'];
+const SCENES=(q.get('s')||'all')==='all'?ALL:q.get('s').split(',');
+const out=document.getElementById('out');
+function err(m){document.getElementById('err').insertAdjacentHTML('beforeend','<pre>'+String(m).replace(/</g,'&lt;')+'</pre>')}
+
+// scene = game state to set up + what part of the screen to show (UI px) and how big
+const PANEL_Y=262,GX=640-5*50-3;
+const SC={
+  'hud':          {setup:'hud',  crop:null},
+  'train-info':   {setup:'hud',  crop:[136,PANEL_Y,GX-136,98],zoom:2},
+  'train-buttons':{setup:'hud',  crop:[GX-3,PANEL_Y,640-GX+3,98],zoom:2},
+  'build-info':   {setup:'build',crop:[136,PANEL_Y,GX-136,98],zoom:2},
+  'build-buttons':{setup:'build',crop:[GX-3,PANEL_Y,640-GX+3,98],zoom:2},
+  'info':         {setup:'none', crop:[0,PANEL_Y,GX,98],zoom:2},
+  'top-left':     {setup:'hud',  crop:[0,0,320,60],zoom:2},
+  'top-right':    {setup:'hud',  crop:[320,0,320,60],zoom:2},
+  'era':          {setup:'era',  crop:null},
+  'help':         {setup:'help', crop:null},
+  'title':        {setup:'title',crop:null},
+  'over':         {setup:'over', crop:null},
+  'specimen':     {setup:'specimen',crop:null},
+  'specimen-zoom':{setup:'specimen',crop:[0,0,320,150],zoom:2},
+  // blind reading test: random letters/digits from seed k (default 1) - main face, inverted main face, small face
+  'cold':         {setup:'cold',crop:[0,0,128,104],zoom:2},
+  'cold1':        {setup:'cold',crop:[0,0,128,104],zoom:1},
+};
+
+// runs inside the game frame
+const GAME_SETUP=`
+(function(){
+  palI=0;applyPal();
+  newGame();mode='play';G.t=0.1;
+  G.res={food:640,wood:385,stone:150,gold:95};
+  let bk=null;const tx0=Math.floor(G.tc.x/TS),ty0=Math.floor(G.tc.y/TS);
+  for(let r=5;r<30&&!bk;r++)for(let a=0;a<16&&!bk;a++){const x=Math.round(tx0+Math.cos(a/16*6.28)*r),y=Math.round(ty0+Math.sin(a/16*6.28)*r);if(canPlace('barracks',x,y))bk=addBuilding('barracks',x,y,true)}
+  bk.queue=['swordsman','archer','swordsman'];bk.qt=0.4;
+  const sol=[];for(let i=0;i<4;i++)sol.push(addUnit(i%2?'archer':'swordsman',G.tc.x+30+i*6,G.tc.y+30,'p'));
+  G.groups[1]=sol.slice(0,2);G.groups[2]=sol.slice(2);
+  for(let i=0;i<10;i++)update(1/60);
+  window.__S={bk,sol,vil:G.units.find(u=>u.type==='villager')};
+})()`;
+const SETUPS={
+  hud:`mode='play';helpOpen=false;G.t=0.1;G.sel=[__S.bk];mouse.x=GX+10;mouse.y=GY+10;mouse.inside=true;
+       G.msgs=[{s:'SQUAD 1 FORMED (2)  -  PRESS 1 TO SELECT',t:4},{s:'NOT ENOUGH GOLD',t:4}];G.waveTimer=88;`,
+  build:`mode='play';helpOpen=false;G.t=0.1;G.sel=[__S.vil];mouse.x=GX+10;mouse.y=GY+10;mouse.inside=true;G.msgs=[];`,
+  none:`mode='play';helpOpen=false;G.t=0.1;G.sel=[];mouse.x=300;mouse.y=150;mouse.inside=false;G.msgs=[];`,
+  era:`mode='era';G.era=0;helpOpen=false;`,
+  help:`mode='play';helpOpen=true;G.sel=[];G.msgs=[];mouse.inside=false;`,
+  title:`mode='title';helpOpen=false;mouse.inside=false;`,
+  over:`mode='over';helpOpen=false;G.wave=17;G.kills=412;G.gathered=5230;mouse.inside=false;`,
+  specimen:`mode='specimen';mouse.inside=false;`,
+  cold:`mode='cold';mouse.inside=false;window.__COLD=${JSON.stringify(coldLines(+(q.get('k')||1)))};`,
+};
+function coldLines(k){let s=k>>>0;const r=()=>{s=(s+0x6D2B79F5)>>>0;let t=s;t=Math.imul(t^(t>>>15),1|t);t=(t+Math.imul(t^(t>>>7),61|t))^t;return((t^(t>>>14))>>>0)/4294967296};
+  const A='ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',line=()=>Array.from({length:5},()=>Array.from({length:4},()=>A[Math.floor(r()*A.length)]).join('')).join(' ');
+  return{main:[line(),line(),line(),line()],inv:[line(),line()],small:[line(),line(),line()]}}
+const RENDER=`
+(function(){
+  ctx=uictx;ctx.globalCompositeOperation='source-over';uictx.setTransform(UIS,0,0,UIS,0,0);uictx.imageSmoothingEnabled=false;
+  if(mode==='specimen'){
+    K_(0,0,W,H);let y=4;
+    const L=['ABCDEFGHIJKLMNOPQRSTUVWXYZ','0123456789 .,:!?-+/()\\'%<>=*[]#_','THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG.',
+      'MINIMUM HILL WAVE NOW: 1347 AD. 0O 1I 5S 8B 2Z','SWORDSMAN  ARCHER  KNIGHT  VILLAGER  BARRACKS'];
+    for(const l of L){text(l,4,y);y+=10}
+    W_(2,y-1,W-4,10);text('INVERTED: NOT ENOUGH GOLD  WAVE 12/40  IDLE: 5',4,y,false);y+=14;
+    text('X2:',4,y+3);text('MEDIEVAL 1347',24,y,true,2);y+=20;
+    for(const l of ['ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789','.,:!?-+/()\\'%<>=*[]#_  SWORDSMAN ARCHER DEMOLISH']){textS(l,4,y);y+=8}
+    W_(2,y-1,W-4,8);textS('X3  REPAIR  CANCEL  ZOOM 1X  NEED HOUSES',4,y,false);y+=12;
+    // a paragraph in the panel's line spacing
+    for(const l of wrap('SEND THE 3 NEAREST VILLAGERS TO REPAIR THIS FOR FREE. (OR SELECT VILLAGERS AND RIGHT-CLICK IT.) HALT AND HOLD THIS SPOT. THEY STILL SHOOT, BUT WON\\'T RUN OFF TO HELP OTHERS.',60)){text(l,4,y);y+=9}
+  }
+  else if(mode==='cold'){K_(0,0,W,H);const C=window.__COLD;let y=4;
+    for(const l of C.main){text(l,4,y);y+=10}
+    for(const l of C.inv){W_(2,y-2,124,11);text(l,4,y,false);y+=12}
+    y+=2;for(const l of C.small){textS(l,4,y);y+=8}}
+  else if(mode==='title'){drawTitle(3.3);if(helpOpen)drawHelp()}
+  else if(mode==='era')drawEraCard();
+  else{ctx.clearRect(0,0,W,H);drawWorld();presentWorld();drawWorldUI();drawTopBar();drawPanel();drawMsgs();if(helpOpen)drawHelp();if(mode==='over')drawEnd(false);}
+  drawCursor();present();
+})()`;
+
+async function loadGame(){
+  let html=await (await fetch('../index.html?t='+Date.now())).text();
+  // fixed random seed + frozen clock so every font sees the same map and the same blink state
+  const pre=`<base href="../"><script>(function(){let s=20251004;Math.random=function(){s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};performance.now=()=>750})()<\/script>`;
+  html=html.replace('<head>','<head>'+pre);if(!html.includes(pre))html=pre+html;
+  const fr=document.createElement('iframe');fr.style.cssText='position:absolute;left:-4000px;top:0;width:1280px;height:720px';
+  document.body.append(fr);
+  await new Promise(r=>{fr.onload=r;fr.srcdoc=html});
+  const w=fr.contentWindow;
+  w.eval('frame=function(){}');   // stop the game loop; scenes are drawn on demand
+  await new Promise(r=>setTimeout(r,50));
+  w.eval(GAME_SETUP);
+  return w;
+}
+function shot(w,crop,zoom){
+  const W=640,H=360,U=2,full=document.createElement('canvas');full.width=W*U;full.height=H*U;
+  const x=full.getContext('2d');x.imageSmoothingEnabled=false;
+  const p=w.eval('PALETTES[palI]');x.fillStyle=p.bg;x.fillRect(0,0,full.width,full.height);
+  if(w.eval("mode==='play'||mode==='over'")){const ws=w.document.getElementById('world'),k=w.eval('Z*UIS/HD');x.drawImage(ws,0,0,ws.width*k,ws.height*k)}
+  x.drawImage(w.document.getElementById('screen'),0,0);
+  if(!crop)return full;
+  const c=document.createElement('canvas');c.width=crop[2]*U*zoom;c.height=crop[3]*U*zoom;const cx=c.getContext('2d');cx.imageSmoothingEnabled=false;
+  cx.drawImage(full,crop[0]*U,crop[1]*U,crop[2]*U,crop[3]*U,0,0,c.width,c.height);return c;
+}
+(async()=>{
+  try{
+    const w=await loadGame();
+    const fonts=[];
+    for(const f of FONTFILES){
+      if(f==='classic'){fonts.push(w.eval("FONTS.find(x=>x.id==='classic')"));continue}
+      let code;try{code=await (await fetch(f+'?t='+Date.now())).text()}catch(e){err('fetch failed: '+f+' '+e);continue}
+      try{w.eval('window.__added=null;{const o=addFont;window.__af=o}');w.eval('addFont=function(d){return window.__added=window.__af(d)}');
+        w.eval(code);w.eval('addFont=window.__af');
+        const ft=w.eval('window.__added');if(!ft){err(f+': the file never called addFont({...})');continue}
+        const probs=w.eval('checkFont(window.__added)');if(probs.length)err(f+' CONTRACT PROBLEMS ('+probs.length+'):\n'+probs.slice(0,60).join('\n'));
+        fonts.push(ft)}catch(e){err('EVAL ERROR in '+f+': '+e.stack)}
+    }
+    for(const sc of SCENES){
+      const S=SC[sc];if(!S){err('unknown scene '+sc);continue}
+      for(const ft of fonts){
+        w.__F=ft;w.eval('FONT=window.__F');
+        try{w.eval(SETUPS[S.setup]);w.eval(RENDER)}catch(e){err(ft.name+' / '+sc+': '+e.stack);continue}
+        const lab=document.createElement('div');lab.className='lab';lab.textContent=ft.name+'  -  '+sc+(S.zoom?'  (zoom '+S.zoom+'x)':'');
+        out.append(lab,shot(w,S.crop,S.zoom||1));
+      }
+    }
+  }catch(e){err(e.stack)}
+  document.title='ready';
+})();
+</script>
